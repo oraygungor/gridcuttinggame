@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Grid Cutting Game</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        body {
+            background-color: #f0f4f8;
+            user-select: none;
+            overflow: hidden;
+        }
+        
+        #board-container {
+            position: relative;
+            background-color: white;
+            box-shadow: 0 10px 30px -5px rgba(0, 0, 0, 0.15);
+            border-radius: 8px;
+            overflow: hidden;
+            background-image: radial-gradient(#e5e7eb 1px, transparent 1px);
+            background-size: 20px 20px;
+        }
+
+        /* Gray Center Area Cells */
+        .bg-cell-gray {
+            position: absolute;
+            z-index: 5;
+            background-color: #cbd5e1; /* Slate-300 */
+            border: 1px solid #94a3b8; /* Slate-400 */
+            cursor: pointer;
+            transition: background-color 0.2s;
+        }
+        
+        /* Hover effect if editable */
+        .bg-cell-gray.editable:hover {
+            background-color: #94a3b8;
+        }
+        
+        /* Locked state styling */
+        .bg-cell-gray.locked {
+            cursor: default;
+            opacity: 0.8; 
+        }
+
+        /* Empty/Hollow Areas */
+        .bg-cell-hole {
+            position: absolute;
+            z-index: 5;
+            background-color: #ffffff;
+            border: 1px dashed #cbd5e1;
+            pointer-events: none;
+        }
+
+        /* White Outer Area */
+        .bg-cell-white {
+            position: absolute;
+            z-index: 1; 
+            background-color: rgba(255, 255, 255, 0);
+            border: 1px solid #f1f5f9; 
+            pointer-events: none; 
+        }
+
+        /* Movable Pieces Layer */
+        #movable-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 20;
+            pointer-events: none;
+        }
+
+        .active-cell {
+            position: absolute;
+            background-color: #f97316; /* Orange-500 */
+            border: 2px solid #c2410c; /* Orange-700 */
+            border-radius: 4px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.2);
+            pointer-events: auto;
+            cursor: grab;
+            transition: transform 0.1s linear;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        
+        .active-cell:hover {
+            filter: brightness(1.05);
+        }
+
+        .active-cell:active {
+            cursor: grabbing;
+            transform: scale(0.95);
+            z-index: 50; 
+        }
+
+    </style>
+</head>
+<body class="h-screen flex flex-col items-center justify-center font-sans text-slate-800">
+
+    <!-- Controls -->
+    <div class="mb-4 text-center space-y-2 z-10">
+        <h1 class="text-2xl font-bold text-slate-700">Grid Cutting Game</h1>
+        <p id="status-msg" class="text-sm text-slate-500 max-w-lg mx-auto h-10 transition-colors duration-300">
+            Click on the gray area to <strong>create</strong> pieces.<br>
+            Adding/Removing is locked once you move or rotate the shape.
+        </p>
+        
+        <div class="flex gap-3 justify-center bg-white/90 backdrop-blur p-2 rounded-xl shadow-sm border border-slate-200 mt-2">
+            <button onclick="rotateShape()" class="flex flex-col items-center justify-center w-14 h-14 bg-indigo-50 hover:bg-indigo-100 text-indigo-600 rounded-lg transition active:scale-95">
+                <i class="fa-solid fa-rotate-right text-lg"></i>
+                <span class="text-[10px] font-bold mt-1">ROTATE</span>
+            </button>
+            
+            <button onclick="reflectShape()" class="flex flex-col items-center justify-center w-14 h-14 bg-pink-50 hover:bg-pink-100 text-pink-600 rounded-lg transition active:scale-95">
+                <i class="fa-solid fa-right-left text-lg"></i>
+                <span class="text-[10px] font-bold mt-1">REFLECT</span>
+            </button>
+
+            <div class="w-px bg-slate-200 mx-1"></div>
+
+            <button onclick="clearBoard()" class="flex flex-col items-center justify-center w-14 h-14 bg-red-50 hover:bg-red-100 text-red-600 rounded-lg transition active:scale-95">
+                <i class="fa-solid fa-trash text-lg"></i>
+                <span class="text-[10px] font-bold mt-1">CLEAR</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- The Board -->
+    <div id="board-container">
+        <div id="background-layer"></div>
+        <div id="movable-layer"></div>
+    </div>
+
+    <script>
+        // --- SETTINGS ---
+        const TOTAL_GRID = 12;   
+        const CENTER_GRID = 6;   
+        const CELL_SIZE = 40;    
+        const GAP = 1;           
+        const OFFSET = (TOTAL_GRID - CENTER_GRID) / 2;
+
+        let selectedCells = []; 
+        
+        // Tracks if the shape has been transformed (moved/rotated/reflected)
+        // If true: Adding/Removing pieces is locked.
+        let hasTransformed = false;
+
+        // Drag variables
+        let isDragging = false;
+        let hasMoved = false; 
+        let dragStartMouse = { x: 0, y: 0 };
+        let dragStartPositions = [];
+        let currentDragOffset = { x: 0, y: 0 };
+        let dragClickedIndex = -1;
+
+        const board = document.getElementById('board-container');
+        const bgLayer = document.getElementById('background-layer');
+        const movLayer = document.getElementById('movable-layer');
+        const statusMsg = document.getElementById('status-msg');
+
+        function init() {
+            const totalPixels = (TOTAL_GRID * CELL_SIZE) + ((TOTAL_GRID - 1) * GAP);
+            const padding = 10;
+            const finalSize = totalPixels + (padding * 2);
+
+            board.style.width = `${finalSize}px`;
+            board.style.height = `${finalSize}px`;
+
+            // Initial Example Shape
+            selectedCells = [
+                {x: OFFSET + 2, y: OFFSET + 2, ox: OFFSET + 2, oy: OFFSET + 2},
+                {x: OFFSET + 2, y: OFFSET + 3, ox: OFFSET + 2, oy: OFFSET + 3},
+                {x: OFFSET + 3, y: OFFSET + 3, ox: OFFSET + 3, oy: OFFSET + 3}
+            ];
+            
+            // Initially unlocked
+            hasTransformed = false;
+            
+            renderAll();
+        }
+
+        function updateStatus() {
+            if (hasTransformed) {
+                statusMsg.innerHTML = '<span class="text-orange-600 font-bold"><i class="fa-solid fa-lock"></i> LOCKED</span><br>Cannot add/remove pieces. Click Clear to reset.';
+            } else {
+                statusMsg.innerHTML = 'Click on the gray area to <strong>add/remove</strong> pieces.<br>Drag, rotate or reflect the shape to play.';
+            }
+        }
+
+        function renderAll() {
+            updateStatus();
+            renderBackgroundGrid(); 
+            renderShape();          
+        }
+
+        // Render Background
+        function renderBackgroundGrid() {
+            bgLayer.innerHTML = '';
+            const padding = 10;
+            
+            const holes = new Set();
+            selectedCells.forEach(c => {
+                holes.add(`${c.ox},${c.oy}`);
+            });
+
+            for (let y = 0; y < TOTAL_GRID; y++) {
+                for (let x = 0; x < TOTAL_GRID; x++) {
+                    const cell = document.createElement('div');
+                    
+                    const isCenterArea = (x >= OFFSET && x < OFFSET + CENTER_GRID) && 
+                                         (y >= OFFSET && y < OFFSET + CENTER_GRID);
+                    
+                    const isHole = holes.has(`${x},${y}`);
+
+                    if (!isCenterArea) {
+                        cell.className = 'bg-cell-white';
+                    } else if (isHole) {
+                        cell.className = 'bg-cell-hole';
+                    } else {
+                        // Style based on lock state
+                        cell.className = hasTransformed ? 'bg-cell-gray locked' : 'bg-cell-gray editable';
+                        
+                        cell.onmousedown = (e) => {
+                            if(e.button === 0) toggleCell(x, y);
+                        };
+                    }
+                    
+                    cell.style.width = `${CELL_SIZE}px`;
+                    cell.style.height = `${CELL_SIZE}px`;
+                    cell.style.left = `${padding + x * (CELL_SIZE + GAP)}px`;
+                    cell.style.top = `${padding + y * (CELL_SIZE + GAP)}px`;
+                    
+                    bgLayer.appendChild(cell);
+                }
+            }
+        }
+
+        function renderShape() {
+            movLayer.innerHTML = '';
+            const padding = 10;
+
+            selectedCells.forEach((pos, index) => {
+                const cell = document.createElement('div');
+                cell.className = 'active-cell';
+                cell.style.width = `${CELL_SIZE}px`;
+                cell.style.height = `${CELL_SIZE}px`;
+                
+                const left = padding + pos.x * (CELL_SIZE + GAP);
+                const top = padding + pos.y * (CELL_SIZE + GAP);
+                
+                if (isDragging) {
+                    cell.style.transform = `translate(${currentDragOffset.x}px, ${currentDragOffset.y}px)`;
+                    cell.style.transition = 'none';
+                } else {
+                    cell.style.transform = 'translate(0, 0)';
+                }
+
+                cell.style.left = `${left}px`;
+                cell.style.top = `${top}px`;
+
+                cell.onmousedown = (e) => startDrag(e, index);
+                
+                movLayer.appendChild(cell);
+            });
+        }
+
+        // --- ACTIONS ---
+
+        function toggleCell(x, y) {
+            // RULE 1: If transformed, clicking gray area does nothing.
+            if (hasTransformed) return;
+
+            const existingIndex = selectedCells.findIndex(c => c.x === x && c.y === y);
+            
+            if (existingIndex === -1) {
+                selectedCells.push({x, y, ox: x, oy: y});
+            } 
+            
+            renderAll();
+        }
+
+        // --- DRAGGING ---
+        function startDrag(e, index) {
+            e.preventDefault();
+            if (e.button !== 0) return;
+            
+            isDragging = true;
+            hasMoved = false;
+            dragClickedIndex = index;
+            dragStartMouse = { x: e.clientX, y: e.clientY };
+            currentDragOffset = { x: 0, y: 0 };
+            
+            dragStartPositions = JSON.parse(JSON.stringify(selectedCells));
+        }
+
+        function setupDragListeners() {
+            document.addEventListener('mousemove', globalDragMove);
+            document.addEventListener('mouseup', globalDragEnd);
+        }
+        
+        function globalDragMove(e) {
+            if (!isDragging) return;
+            const dx = e.clientX - dragStartMouse.x;
+            const dy = e.clientY - dragStartMouse.y;
+            if (Math.abs(dx) > 3 || Math.abs(dy) > 3) hasMoved = true;
+            currentDragOffset = { x: dx, y: dy };
+            renderShape(); 
+        }
+
+        function globalDragEnd(e) {
+            if (!isDragging) return;
+            
+            if (!hasMoved) {
+                // CLICK (DELETE) ACTION
+                // RULE 2: If transformed, delete is also locked.
+                if (!hasTransformed) {
+                    if (dragClickedIndex !== -1) {
+                        selectedCells.splice(dragClickedIndex, 1);
+                    }
+                }
+            } else {
+                // MOVED ACTION
+                const unitSize = CELL_SIZE + GAP;
+                const gridDx = Math.round(currentDragOffset.x / unitSize);
+                const gridDy = Math.round(currentDragOffset.y / unitSize);
+
+                selectedCells = dragStartPositions.map(pos => ({
+                    ...pos, 
+                    x: pos.x + gridDx,
+                    y: pos.y + gridDy
+                }));
+
+                // Once moved, lock editing.
+                hasTransformed = true;
+            }
+
+            isDragging = false;
+            dragClickedIndex = -1;
+            currentDragOffset = { x: 0, y: 0 };
+            renderAll(); 
+        }
+
+        // --- TRANSFORMATIONS ---
+        function getCenterOfMass() {
+            if (selectedCells.length === 0) return {x: TOTAL_GRID/2, y: TOTAL_GRID/2};
+            let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+            selectedCells.forEach(c => {
+                if (c.x < minX) minX = c.x; if (c.x > maxX) maxX = c.x;
+                if (c.y < minY) minY = c.y; if (c.y > maxY) maxY = c.y;
+            });
+            return { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+        }
+
+        function rotateShape() {
+            if (selectedCells.length === 0) return;
+            
+            // Transformation happens -> LOCK
+            hasTransformed = true;
+
+            const center = getCenterOfMass();
+            const cx = Math.round(center.x);
+            const cy = Math.round(center.y);
+
+            selectedCells = selectedCells.map(p => {
+                const relX = p.x - cx;
+                const relY = p.y - cy;
+                return { 
+                    ...p, 
+                    x: cx - relY, 
+                    y: cy + relX 
+                };
+            });
+            renderAll();
+        }
+
+        function reflectShape() {
+            if (selectedCells.length === 0) return;
+
+            // Transformation happens -> LOCK
+            hasTransformed = true;
+
+            const center = getCenterOfMass();
+            const cx = center.x; 
+
+            selectedCells = selectedCells.map(p => ({
+                ...p, 
+                x: Math.round(2 * cx - p.x), 
+                y: p.y
+            }));
+            renderAll();
+        }
+
+        function clearBoard() {
+            selectedCells = [];
+            // Unlock on clear
+            hasTransformed = false;
+            renderAll();
+        }
+
+        setupDragListeners();
+        init();
+    </script>
+</body>
+</html>
